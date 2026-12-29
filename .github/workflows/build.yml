@@ -77,6 +77,18 @@ jobs:
             }
           done
 
+      - name: Fix legacy device-tree compiler for modern GCC
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q '^HOSTCFLAGS_dtc-lexer.lex.o :=' kernel/scripts/dtc/Makefile
+          grep -q '^HOSTCFLAGS_dtc-parser.tab.o :=' kernel/scripts/dtc/Makefile
+          sed -i \
+            -e '/^HOSTCFLAGS_dtc-lexer.lex.o :=/ s/$/ -fcommon/' \
+            -e '/^HOSTCFLAGS_dtc-parser.tab.o :=/ s/$/ -fcommon/' \
+            kernel/scripts/dtc/Makefile
+          grep -E '^HOSTCFLAGS_dtc-(lexer.lex|parser.tab).o :=' kernel/scripts/dtc/Makefile
+
       - name: Build compressed kernel with device trees
         shell: bash
         run: |
