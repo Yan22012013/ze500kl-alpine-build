@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   build:
-    name: Build ZE500KL kernel
+    name: Build ZE500KL Alpine test boot
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Install build dependencies
@@ -22,8 +22,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ca-certificates device-tree-compiler \
-            flex git libelf-dev libssl-dev perl python3
+            bc bison build-essential ca-certificates cpio device-tree-compiler \
+            e2fsprogs flex git gzip libelf-dev libssl-dev perl python3 \
+            python3-pip readelf qemu-user-static
 
       - name: Get Android GCC 4.9 toolchain
         shell: bash
@@ -47,7 +48,7 @@ jobs:
           test -f kernel/arch/arm64/configs/ze500kl-custom_defconfig
           git -C kernel log -1 --oneline
 
-      - name: Configure kernel for Alpine root filesystem
+      - name: Configure kernel for Alpine and screen console
         shell: bash
         run: |
           set -euo pipefail
@@ -62,15 +63,21 @@ jobs:
             --enable TMPFS \
             --enable EXT4_FS \
             --enable BLK_DEV_INITRD \
+            --enable BLK_DEV_LOOP \
+            --enable VFAT_FS \
+            --enable EXFAT_FS \
             --enable MMC \
             --enable MMC_SDHCI \
             --enable MMC_SDHCI_MSM \
             --enable MSDOS_PARTITION \
-            --enable EFI_PARTITION
+            --enable EFI_PARTITION \
+            --enable VT \
+            --enable VT_CONSOLE \
+            --enable FRAMEBUFFER_CONSOLE
 
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
 
-          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD MMC MMC_SDHCI_MSM; do
+          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD BLK_DEV_LOOP VFAT_FS EXFAT_FS MMC MMC_SDHCI_MSM VT VT_CONSOLE FRAMEBUFFER_CONSOLE; do
             grep -qx "CONFIG_${option}=y" kernel/.config || {
               echo "::error::Required kernel option CONFIG_${option} is not enabled."
               exit 1
@@ -87,9 +94,8 @@ jobs:
             -e '/^HOSTCFLAGS_dtc-lexer.lex.o :=/ s/$/ -fcommon/' \
             -e '/^HOSTCFLAGS_dtc-parser.tab.o :=/ s/$/ -fcommon/' \
             kernel/scripts/dtc/Makefile
-          grep -E '^HOSTCFLAGS_dtc-(lexer.lex|parser.tab).o :=' kernel/scripts/dtc/Makefile
 
-      - name: Build compressed kernel with device trees
+      - name: Build compressed kernel with ZE500KL device trees
         shell: bash
         run: |
           set -euo pipefail
@@ -99,19 +105,253 @@ jobs:
           test -s kernel/arch/arm64/boot/Image.gz-dtb
           test "$(find kernel/arch/arm64/boot/dts -maxdepth 1 \
             -type f -name 'ze500kl-*.dtb' -size +0c | wc -l)" -gt 0
-
-          find kernel/arch/arm64/boot/dts -maxdepth 1 \
-            -type f -name 'ze500kl-*.dtb' -size +0c -print
           ls -lh kernel/arch/arm64/boot/Image.gz-dtb
 
-      - name: Upload kernel and ZE500KL device trees
+      - name: Build Alpine 3.25.1 root filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="$GITHUB_WORKSPACE/out"
+          ROOTFS="$GITHUB_WORKSPACE/rootfs"
+          mkdir -p "$OUT" "$ROOTFS"
+
+          curl --fail --location --retry 3 \
+            https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz \
+            -o "$RUNNER_TEMP/alpine-minirootfs.tar.gz"
+
+          tar -xzf "$RUNNER_TEMP/alpine-minirootfs.tar.gz" -C "$ROOTFS"
+
+          mkdir -p "$ROOTFS/etc/apk" "$ROOTFS/root"
+          cat > "$ROOTFS/etc/apk/repositories" <<'EOF'
+          https://dl-cdn.alpinelinux.org/alpine/v3.25/main
+          https://dl-cdn.alpinelinux.org/alpine/v3.25/community
+          EOF
+          echo "zenfone-alpine" > "$ROOTFS/etc/hostname"
+          cat > "$ROOTFS/etc/issue" <<'EOF'
+          Alpine Linux 3.25.1 — ASUS ZenFone 2 Laser (Z00ED)
+          Temporary SD-card boot. Android partitions are not modified.
+          EOF
+          cat > "$ROOTFS/root/.profile" <<'EOF'
+          export PS1='zenfone-alpine:~# '
+          clear 2>/dev/null || true
+          EOF
+
+          # A small PID 1 that opens an interactive Alpine shell on the device console.
+          rm -f "$ROOTFS/sbin/init"
+          cat > "$ROOTFS/sbin/init" <<'EOF'
+          #!/bin/sh
+          mount -t proc proc /proc 2>/dev/null || true
+          mount -t sysfs sysfs /sys 2>/dev/null || true
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          hostname zenfone-alpine 2>/dev/null || true
+          printf '\n\n  Alpine Linux 3.25.1 is running on ASUS Z00ED.\n' >/dev/console
+          printf '  Type apk update to refresh packages.\n\n' >/dev/console
+          export HOME=/root
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          export PS1='zenfone-alpine:~# '
+          exec /bin/ash -i </dev/console >/dev/console 2>&1
+          EOF
+          chmod 0755 "$ROOTFS/sbin/init"
+
+          # Create an ext4 filesystem image inside the SD card's FAT/exFAT filesystem.
+          truncate -s 512M "$OUT/alpine-rootfs.img"
+          mkfs.ext4 -F -L ALPINE \
+            -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file,^casefold,^fast_commit \
+            -E lazy_itable_init=0,lazy_journal_init=0 \
+            -d "$ROOTFS" "$OUT/alpine-rootfs.img"
+
+          test -s "$OUT/alpine-rootfs.img"
+          ls -lh "$OUT/alpine-rootfs.img"
+
+      - name: Build initramfs to load Alpine from microSD
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOTFS="$GITHUB_WORKSPACE/rootfs"
+          INITRAMFS="$GITHUB_WORKSPACE/initramfs"
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$INITRAMFS/bin" "$INITRAMFS/lib" "$INITRAMFS/dev" \
+            "$INITRAMFS/proc" "$INITRAMFS/sys" "$INITRAMFS/mnt/sd" "$INITRAMFS/newroot"
+
+          test -x "$ROOTFS/bin/busybox"
+          "$ROOTFS/bin/busybox" --list | grep -qx switch_root
+
+          cp "$ROOTFS/bin/busybox" "$INITRAMFS/bin/busybox"
+          cp -L "$ROOTFS/lib/ld-musl-aarch64.so.1" \
+            "$INITRAMFS/lib/ld-musl-aarch64.so.1"
+          ln -sfn ld-musl-aarch64.so.1 \
+            "$INITRAMFS/lib/libc.musl-aarch64.so.1"
+
+          for applet in sh mount sleep mkdir switch_root; do
+            ln -sfn busybox "$INITRAMFS/bin/$applet"
+          done
+
+          cat > "$INITRAMFS/init" <<'EOF'
+          #!/bin/sh
+          export PATH=/bin
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          mount -t proc proc /proc 2>/dev/null || true
+          mount -t sysfs sysfs /sys 2>/dev/null || true
+          echo
+          echo "ZE500KL Alpine boot: waiting for microSD..."
+          mkdir -p /mnt/sd /newroot
+
+          n=0
+          while [ ! -b /dev/mmcblk1p1 ] && [ "$n" -lt 30 ]; do
+            sleep 1
+            n=$((n + 1))
+          done
+
+          if [ ! -b /dev/mmcblk1p1 ]; then
+            echo "ERROR: microSD partition /dev/mmcblk1p1 not found."
+            echo "Insert a microSD containing alpine-rootfs.img and reboot."
+            exec /bin/sh -i
+          fi
+
+          if ! mount -t vfat -o ro /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
+            if ! mount -t exfat -o ro /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
+              echo "ERROR: microSD must be formatted as FAT32 or exFAT."
+              exec /bin/sh -i
+            fi
+          fi
+
+          if [ ! -f /mnt/sd/alpine-rootfs.img ]; then
+            echo "ERROR: alpine-rootfs.img is missing from the microSD root."
+            exec /bin/sh -i
+          fi
+
+          if ! mount -o loop,rw /mnt/sd/alpine-rootfs.img /newroot; then
+            echo "ERROR: unable to mount the Alpine ext4 image."
+            exec /bin/sh -i
+          fi
+
+          mkdir -p /newroot/dev /newroot/proc /newroot/sys
+          mount --move /dev /newroot/dev 2>/dev/null || mount -o bind /dev /newroot/dev
+          mount --move /proc /newroot/proc 2>/dev/null || mount -o bind /proc /newroot/proc
+          mount --move /sys /newroot/sys 2>/dev/null || mount -o bind /sys /newroot/sys
+
+          echo "Starting Alpine Linux..."
+          exec /bin/busybox switch_root /newroot /sbin/init
+          EOF
+          chmod 0755 "$INITRAMFS/init"
+
+          (
+            cd "$INITRAMFS"
+            find . -print0 | cpio --null -o -H newc | gzip -9 > "$OUT/alpine-initramfs.cpio.gz"
+          )
+          test -s "$OUT/alpine-initramfs.cpio.gz"
+          ls -lh "$OUT/alpine-initramfs.cpio.gz"
+
+      - name: Package temporary Android boot image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone --depth=1 --single-branch --branch lineage-23.0 \
+            https://github.com/LineageOS/android_system_tools_mkbootimg.git \
+            "$RUNNER_TEMP/mkbootimg"
+
+          CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk console=tty0"
+
+          python3 "$RUNNER_TEMP/mkbootimg/mkbootimg.py" \
+            --kernel "$GITHUB_WORKSPACE/kernel/arch/arm64/boot/Image.gz-dtb" \
+            --ramdisk "$GITHUB_WORKSPACE/out/alpine-initramfs.cpio.gz" \
+            --base 0x80000000 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --tags_offset 0x00000100 \
+            --pagesize 2048 \
+            --header_version 0 \
+            --cmdline "$CMDLINE" \
+            --output "$GITHUB_WORKSPACE/out/boot-alpine.img"
+
+          test -s "$GITHUB_WORKSPACE/out/boot-alpine.img"
+          BOOT_SIZE="$(stat -c %s "$GITHUB_WORKSPACE/out/boot-alpine.img")"
+          test "$BOOT_SIZE" -lt 33554432
+          ls -lh "$GITHUB_WORKSPACE/out/boot-alpine.img"
+
+      - name: Create Windows one-click temporary boot helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$GITHUB_WORKSPACE/out/START-ALPINE.bat" <<'EOF'
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          echo This boots Alpine temporarily from RAM. It does NOT flash or erase Android.
+          echo First: copy alpine-rootfs.img to the root of a FAT32/exFAT microSD card.
+          echo Insert that card into the phone, connect USB, and make sure ADB is enabled.
+          echo.
+          adb devices
+          if errorlevel 1 (
+            echo ADB was not found. Install Android platform-tools and add them to PATH.
+            pause
+            exit /b 1
+          )
+          adb reboot bootloader
+          set /a TRY=0
+          :waitfastboot
+          fastboot devices | findstr /r "." >nul
+          if not errorlevel 1 goto boot
+          set /a TRY+=1
+          if %TRY% GEQ 30 goto nofastboot
+          timeout /t 1 /nobreak >nul
+          goto waitfastboot
+          :boot
+          fastboot boot boot-alpine.img
+          if errorlevel 1 (
+            echo Temporary boot failed. Android has not been flashed.
+            pause
+            exit /b 1
+          )
+          echo If the image boots, the phone should show the Alpine console.
+          pause
+          exit /b 0
+          :nofastboot
+          echo Fastboot device was not detected. Reconnect USB and retry.
+          pause
+          exit /b 1
+          EOF
+
+          cat > "$GITHUB_WORKSPACE/out/README-FIRST-BOOT.txt" <<'EOF'
+          ASUS Z00ED / ZE500KL — Alpine Linux temporary boot
+
+          CONTENTS
+            boot-alpine.img      Temporary boot image for fastboot boot
+            alpine-rootfs.img   Alpine Linux 3.25.1 root filesystem (512 MiB)
+            START-ALPINE.bat    Windows helper (requires adb/fastboot in PATH)
+
+          MICROSD PREPARATION
+            1. Use a microSD card with a FAT32 or exFAT partition.
+            2. Copy alpine-rootfs.img to the top-level/root folder of the card.
+            3. Safely eject the card and insert it into the phone.
+
+          TEMPORARY BOOT
+            1. Connect the phone to Windows while Android is running.
+            2. Run START-ALPINE.bat.
+            3. The helper uses "fastboot boot"; it does not flash the boot partition.
+            4. To return to Android, hold Power to restart the phone.
+
+          IMPORTANT
+            This is an experimental first console boot, not a complete phone OS.
+            The Alpine root filesystem is on the microSD; Android internal partitions
+            are not changed. Display console and SD detection still need a real-device
+            boot test. Do not use fastboot flash or erase commands.
+          EOF
+
+      - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-kernel
+          name: ZE500KL-Alpine-temporary-boot
           path: |
-            kernel/arch/arm64/boot/Image.gz-dtb
-            kernel/arch/arm64/boot/Image.gz
-            kernel/arch/arm64/boot/dts/ze500kl-*.dtb
+            out/boot-alpine.img
+            out/alpine-rootfs.img
+            out/START-ALPINE.bat
+            out/README-FIRST-BOOT.txt
+            out/alpine-initramfs.cpio.gz
             kernel/.config
+            kernel/arch/arm64/boot/dts/ze500kl-*.dtb
           if-no-files-found: error
           retention-days: 7
