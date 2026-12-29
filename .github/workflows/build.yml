@@ -97,10 +97,10 @@ jobs:
             -j"$(nproc)" Image.gz-dtb
 
           test -s kernel/arch/arm64/boot/Image.gz-dtb
-          test "$(find kernel/arch/arm64/boot/dts/qcom -maxdepth 1 \
+          test "$(find kernel/arch/arm64/boot/dts -maxdepth 1 \
             -type f -name 'ze500kl-*.dtb' -size +0c | wc -l)" -gt 0
 
-          find kernel/arch/arm64/boot/dts/qcom -maxdepth 1 \
+          find kernel/arch/arm64/boot/dts -maxdepth 1 \
             -type f -name 'ze500kl-*.dtb' -size +0c -print
           ls -lh kernel/arch/arm64/boot/Image.gz-dtb
 
@@ -111,7 +111,7 @@ jobs:
           path: |
             kernel/arch/arm64/boot/Image.gz-dtb
             kernel/arch/arm64/boot/Image.gz
-            kernel/arch/arm64/boot/dts/qcom/ze500kl-*.dtb
+            kernel/arch/arm64/boot/dts/ze500kl-*.dtb
             kernel/.config
           if-no-files-found: error
           retention-days: 7
