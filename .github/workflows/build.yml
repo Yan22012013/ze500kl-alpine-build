@@ -65,8 +65,7 @@ jobs:
             --enable BLK_DEV_INITRD \
             --enable BLK_DEV_LOOP \
             --enable VFAT_FS \
-            --enable EXFAT_FS \
-            --enable MMC \
+                        --enable MMC \
             --enable MMC_SDHCI \
             --enable MMC_SDHCI_MSM \
             --enable MSDOS_PARTITION \
@@ -77,7 +76,7 @@ jobs:
 
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
 
-          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD BLK_DEV_LOOP VFAT_FS EXFAT_FS MMC MMC_SDHCI_MSM VT VT_CONSOLE FRAMEBUFFER_CONSOLE; do
+          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD BLK_DEV_LOOP VFAT_FS MMC MMC_SDHCI_MSM VT VT_CONSOLE FRAMEBUFFER_CONSOLE; do
             grep -qx "CONFIG_${option}=y" kernel/.config || {
               echo "::error::Required kernel option CONFIG_${option} is not enabled."
               exit 1
@@ -154,7 +153,7 @@ jobs:
           EOF
           chmod 0755 "$ROOTFS/sbin/init"
 
-          # Create an ext4 filesystem image inside the SD card's FAT/exFAT filesystem.
+          # Create an ext4 filesystem image inside the SD card's FAT32 filesystem.
           sudo chown -R root:root "$ROOTFS"
           truncate -s 512M "$OUT/alpine-rootfs.img"
           sudo mkfs.ext4 -F -L ALPINE \
@@ -212,10 +211,8 @@ jobs:
           fi
 
           if ! mount -t vfat -o rw /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
-            if ! mount -t exfat -o rw /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
-              echo "ERROR: microSD must be formatted as FAT32 or exFAT."
-              exec /bin/sh -i
-            fi
+            echo "ERROR: microSD must be formatted as FAT32."
+            exec /bin/sh -i
           fi
 
           if [ ! -f /mnt/sd/alpine-rootfs.img ]; then
@@ -283,7 +280,7 @@ jobs:
           setlocal
           cd /d "%~dp0"
           echo This boots Alpine temporarily from RAM. It does NOT flash or erase Android.
-          echo First: copy alpine-rootfs.img to the root of a FAT32/exFAT microSD card.
+          echo First: copy alpine-rootfs.img to the root of a FAT32 microSD card.
           echo Insert that card into the phone, connect USB, and make sure ADB is enabled.
           echo.
           adb devices
@@ -326,7 +323,7 @@ jobs:
             START-ALPINE.bat    Windows helper (requires adb/fastboot in PATH)
 
           MICROSD PREPARATION
-            1. Use a microSD card with a FAT32 or exFAT partition.
+            1. Use a microSD card with a FAT32 partition.
             2. Copy alpine-rootfs.img to the top-level/root folder of the card.
             3. Safely eject the card and insert it into the phone.
 
