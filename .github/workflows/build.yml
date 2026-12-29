@@ -22,39 +22,21 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential ca-certificates curl \
-            device-tree-compiler flex git libelf-dev libssl-dev \
-            perl python3 xz-utils
+            bc bison build-essential ca-certificates device-tree-compiler \
+            flex git libelf-dev libssl-dev perl python3
 
-      - name: Download and verify Linaro GCC 4.9.4
+      - name: Get Android GCC 4.9 toolchain
         shell: bash
         run: |
           set -euo pipefail
+          git clone --depth=1 --single-branch --branch android-8.1.0_r1 \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 \
+            toolchain
 
-          ARCHIVE="$RUNNER_TEMP/gcc-linaro-4.9.4.tar.xz"
-          MIRROR_URL="https://armbian.atomonetworks.com/dl/_toolchain/gcc-linaro-4.9.4-2017.01-x86_64_aarch64-linux-gnu.tar.xz"
-          OFFICIAL_URL="https://releases.linaro.org/components/toolchain/binaries/4.9-2017.01/aarch64-linux-gnu/gcc-linaro-4.9.4-2017.01-x86_64_aarch64-linux-gnu.tar.xz"
-
-          download_and_check() {
-            local url="$1"
-            rm -f "$ARCHIVE"
-            curl --fail --location --retry 3 --connect-timeout 30 "$url" -o "$ARCHIVE" &&
-              xz -t "$ARCHIVE" &&
-              tar -tJf "$ARCHIVE" >/dev/null
-          }
-
-          if ! download_and_check "$MIRROR_URL"; then
-            echo "Mirror download failed validation; trying the official Linaro URL."
-            download_and_check "$OFFICIAL_URL"
-          fi
-
-          tar -xJf "$ARCHIVE" -C "$RUNNER_TEMP"
-
-          GCC_PATH="$(find "$RUNNER_TEMP" -type f -name aarch64-linux-gnu-gcc -print -quit)"
-          test -n "$GCC_PATH"
-          TOOLCHAIN_BIN="$(dirname "$GCC_PATH")"
-          echo "$TOOLCHAIN_BIN" >> "$GITHUB_PATH"
-          "$GCC_PATH" --version
+          test -x toolchain/bin/aarch64-linux-android-gcc
+          test -x toolchain/bin/aarch64-linux-android-ld
+          echo "$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_PATH"
+          toolchain/bin/aarch64-linux-android-gcc --version
 
       - name: Clone ZE500KL kernel source
         shell: bash
@@ -70,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- ze500kl-custom_defconfig
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- ze500kl-custom_defconfig
 
           bash kernel/scripts/config --file kernel/.config \
             --enable DEVTMPFS \
@@ -86,7 +68,7 @@ jobs:
             --enable MSDOS_PARTITION \
             --enable EFI_PARTITION
 
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
 
           for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD MMC MMC_SDHCI_MSM; do
             grep -qx "CONFIG_${option}=y" kernel/.config || {
@@ -99,16 +81,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- \
             -j"$(nproc)" Image.gz-dtb
 
           test -s kernel/arch/arm64/boot/Image.gz-dtb
-          find kernel/arch/arm64/boot/dts/qcom -maxdepth 1 \
-            -type f -name 'ze500kl-*.dtb' -size +0c -print
-
           test "$(find kernel/arch/arm64/boot/dts/qcom -maxdepth 1 \
             -type f -name 'ze500kl-*.dtb' -size +0c | wc -l)" -gt 0
 
+          find kernel/arch/arm64/boot/dts/qcom -maxdepth 1 \
+            -type f -name 'ze500kl-*.dtb' -size +0c -print
           ls -lh kernel/arch/arm64/boot/Image.gz-dtb
 
       - name: Upload kernel and ZE500KL device trees
