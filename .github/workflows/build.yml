@@ -1,1 +1,48 @@
 name: ZE500KL Alpine Kernel Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build ZE500KL kernel
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential flex \
+            libssl-dev libelf-dev python3 python-is-python3 \
+            wget git xz-utils device-tree-compiler
+
+      - name: Download Linaro GCC
+        run: |
+          wget -q https://releases.linaro.org/components/toolchain/binaries/4.9-2017.01/aarch64-linux-gnu/gcc-linaro-4.9.4-2017.01-x86_64_aarch64-linux-gnu.tar.xz
+          tar -xf gcc-linaro-4.9.4-2017.01-x86_64_aarch64-linux-gnu.tar.xz
+          echo "$GITHUB_WORKSPACE/gcc-linaro-4.9.4-2017.01-x86_64_aarch64-linux-gnu/bin" >> "$GITHUB_PATH"
+
+      - name: Clone kernel source
+        run: |
+          git clone --depth=1 --branch O1-dev4 https://github.com/tmp64/android_kernel_asus_msm8916.git kernel
+
+      - name: Configure kernel
+        run: |
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- ze500kl-custom_defconfig
+
+      - name: Build kernel
+        run: |
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" Image dtbs
+
+      - name: Upload kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZE500KL-kernel
+          path: |
+            kernel/arch/arm64/boot/Image
+            kernel/arch/arm64/boot/dts/**/*.dtb
+          if-no-files-found: error
