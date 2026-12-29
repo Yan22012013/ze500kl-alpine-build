@@ -211,8 +211,8 @@ jobs:
             exec /bin/sh -i
           fi
 
-          if ! mount -t vfat -o ro /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
-            if ! mount -t exfat -o ro /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
+          if ! mount -t vfat -o rw /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
+            if ! mount -t exfat -o rw /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
               echo "ERROR: microSD must be formatted as FAT32 or exFAT."
               exec /bin/sh -i
             fi
