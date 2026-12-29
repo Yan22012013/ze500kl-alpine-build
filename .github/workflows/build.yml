@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y \
             bc bison build-essential ca-certificates cpio device-tree-compiler \
             e2fsprogs flex git gzip libelf-dev libssl-dev perl python3 \
-            python3-pip readelf qemu-user-static
+            python3-cryptography qemu-user-static binutils
 
       - name: Get Android GCC 4.9 toolchain
         shell: bash
@@ -155,8 +155,9 @@ jobs:
           chmod 0755 "$ROOTFS/sbin/init"
 
           # Create an ext4 filesystem image inside the SD card's FAT/exFAT filesystem.
+          sudo chown -R root:root "$ROOTFS"
           truncate -s 512M "$OUT/alpine-rootfs.img"
-          mkfs.ext4 -F -L ALPINE \
+          sudo mkfs.ext4 -F -L ALPINE \
             -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file,^casefold,^fast_commit \
             -E lazy_itable_init=0,lazy_journal_init=0 \
             -d "$ROOTFS" "$OUT/alpine-rootfs.img"
@@ -176,7 +177,7 @@ jobs:
             "$INITRAMFS/proc" "$INITRAMFS/sys" "$INITRAMFS/mnt/sd" "$INITRAMFS/newroot"
 
           test -x "$ROOTFS/bin/busybox"
-          "$ROOTFS/bin/busybox" --list | grep -qx switch_root
+          qemu-aarch64-static -L "$ROOTFS" "$ROOTFS/bin/busybox" --list | grep -qx switch_root
 
           cp "$ROOTFS/bin/busybox" "$INITRAMFS/bin/busybox"
           cp -L "$ROOTFS/lib/ld-musl-aarch64.so.1" \
@@ -237,9 +238,10 @@ jobs:
           EOF
           chmod 0755 "$INITRAMFS/init"
 
+          sudo chown -R root:root "$INITRAMFS"
           (
             cd "$INITRAMFS"
-            find . -print0 | cpio --null -o -H newc | gzip -9 > "$OUT/alpine-initramfs.cpio.gz"
+            sudo find . -print0 | sudo cpio --null -o -H newc | gzip -9 > "$OUT/alpine-initramfs.cpio.gz"
           )
           test -s "$OUT/alpine-initramfs.cpio.gz"
           ls -lh "$OUT/alpine-initramfs.cpio.gz"
