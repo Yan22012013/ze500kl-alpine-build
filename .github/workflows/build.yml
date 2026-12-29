@@ -157,7 +157,7 @@ jobs:
           sudo chown -R root:root "$ROOTFS"
           truncate -s 512M "$OUT/alpine-rootfs.img"
           sudo mkfs.ext4 -F -L ALPINE \
-            -O ^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file,^casefold,^fast_commit \
+            -O ^64bit,^metadata_csum \
             -E lazy_itable_init=0,lazy_journal_init=0 \
             -d "$ROOTFS" "$OUT/alpine-rootfs.img"
 
@@ -225,7 +225,9 @@ jobs:
             exec /bin/sh -i
           fi
 
-          mkdir -p /newroot/dev /newroot/proc /newroot/sys
+          # Keep the FAT32 card mounted in the new root: it contains the loop-mounted image.
+          mkdir -p /newroot/mnt/sd /newroot/dev /newroot/proc /newroot/sys
+          mount --move /mnt/sd /newroot/mnt/sd 2>/dev/null || mount -o bind /mnt/sd /newroot/mnt/sd
           mount --move /dev /newroot/dev 2>/dev/null || mount -o bind /dev /newroot/dev
           mount --move /proc /newroot/proc 2>/dev/null || mount -o bind /proc /newroot/proc
           mount --move /sys /newroot/sys 2>/dev/null || mount -o bind /sys /newroot/sys
