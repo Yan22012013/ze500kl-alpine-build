@@ -23,8 +23,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential ca-certificates cpio device-tree-compiler \
-            e2fsprogs flex git gzip libelf-dev libssl-dev perl python3 \
-            python3-cryptography qemu-user-static binutils
+            e2fsprogs flex git gzip libelf-dev libfdt-dev libssl-dev perl python3 \
+            python3-cryptography qemu-user-static binutils gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi
 
       - name: Get Android GCC 4.9 toolchain
         shell: bash
@@ -328,6 +329,69 @@ jobs:
           print(f"Initramfs size      : {len(initramfs)} bytes")
           PY
 
+      - name: Build ZE500KL-specific diagnostic LK2nd
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone --depth=1 --single-branch --branch 23.1 \
+            https://github.com/msm8916-mainline/lk2nd.git lk2nd
+
+          DTS="lk2nd/lk2nd/device/dts/msm8916/msm8916-asus-z00e.dts"
+          test -s "$DTS"
+
+          python3 - "$DTS" <<'PY'
+          from pathlib import Path
+          import sys
+
+          p = Path(sys.argv[1])
+          s = p.read_text()
+
+          old = '// FIXME: lk2nd,dtb-files = "msm8916-asus-z00e";'
+          new = 'lk2nd,dtb-files = "msm8916-asus-z00e";'
+          if s.count(old) != 1:
+              raise SystemExit("Expected Z00E DTB selection marker was not found exactly once")
+          s = s.replace(old, new)
+
+          panel = """\t\tqcom,mdss_dsi_tm_otm1284a_720p_video {
+          \t\t\tcompatible = "asus,z00e-tm-otm1284a";
+          \t\t};
+          """
+          anchor = '\t\tqcom,mdss_dsi_otm1284a_720p_video {'
+          if s.count(anchor) != 1:
+              raise SystemExit("Expected Z00E OTM1284A panel node was not found exactly once")
+          if "qcom,mdss_dsi_tm_otm1284a_720p_video" in s:
+              raise SystemExit("TM panel node already exists; refusing to duplicate it")
+          s = s.replace(anchor, panel + anchor)
+          p.write_text(s)
+          PY
+
+          # Build a diagnostic-only LK2nd for the exact Z00E panel reported by
+          # this handset. Keep the known Z00E board-id (24,0); do not broaden
+          # IDs that may belong to other ASUS variants.
+          make -C lk2nd TOOLCHAIN_PREFIX=arm-none-eabi- \
+            -j"$(nproc)" DEBUG=2 DEBUG_FBCON=1 \
+            LK2ND_FORCE_FASTBOOT=1 PANIC_REBOOT_MODE=NO_REBOOT \
+            lk2nd-msm8916
+
+          LK_IMAGE="lk2nd/build-lk2nd-msm8916/lk2nd.img"
+          test -s "$LK_IMAGE"
+          python3 - "$LK_IMAGE" <<'PY'
+          from pathlib import Path
+          import sys
+
+          p = Path(sys.argv[1])
+          data = p.read_bytes()
+          if data[:8] != b"ANDROID!":
+              raise SystemExit("Custom LK2nd output is not an Android boot image")
+          if len(data) > 2 * 1024 * 1024:
+              raise SystemExit(f"Unexpected LK2nd image size: {len(data)}")
+          print("CUSTOM LK2ND BOOT HEADER: PASS")
+          print(f"Custom LK2nd size: {len(data)} bytes")
+          PY
+          cp "$LK_IMAGE" "$GITHUB_WORKSPACE/out/lk2nd-msm8916-z00e-debug.img"
+          ls -lh "$GITHUB_WORKSPACE/out/lk2nd-msm8916-z00e-debug.img"
+
       - name: Create Windows one-click temporary boot helper
         shell: bash
         run: |
@@ -359,10 +423,9 @@ jobs:
           exit /b 0
           :notlk2nd
           echo ERROR: This is not confirmed as LK2nd Fastboot.
-          echo Expected product: msm8916 and a readable hw-revision.
-          echo First boot lk2nd-msm8916.img temporarily with:
-          echo fastboot boot C:\path\to\lk2nd-msm8916.img
-          echo Then check fastboot getvar product and hw-revision.
+          echo First boot lk2nd-msm8916-z00e-debug.img temporarily with:
+          echo fastboot boot lk2nd-msm8916-z00e-debug.img
+          echo Wait for the LK2nd screen, then run this file again.
           echo Do not send the Alpine image from stock Fastboot.
           pause
           exit /b 2
@@ -381,9 +444,10 @@ jobs:
           ASUS Z00ED / ZE500KL — Alpine Linux RAM boot
 
           CONTENTS
-            boot-alpine.img          Temporary boot image for fastboot boot
-            alpine-initramfs.cpio.gz Alpine Linux 3.25.1 root filesystem, embedded
-            START-ALPINE.bat         Windows helper (requires adb/fastboot in PATH)
+            lk2nd-msm8916-z00e-debug.img  Custom diagnostic LK2nd for ZE500KL/Z00E
+            boot-alpine.img               Alpine temporary boot image
+            alpine-initramfs.cpio.gz      Alpine Linux 3.25.1 root filesystem, embedded
+            START-ALPINE.bat              Windows helper (requires adb/fastboot in PATH)
 
           NO MICROSD / NO INTERNAL STORAGE
             Alpine's root filesystem is embedded in the initramfs and runs from RAM.
@@ -392,13 +456,14 @@ jobs:
 
           TEMPORARY BOOT — LK2nd IS REQUIRED
             1. Start from Android and run: adb reboot bootloader
-            2. From stock Fastboot, run: fastboot boot lk2nd-msm8916.img
-            3. Wait until the LK2nd 23.1 screen appears.
-            4. Confirm LK2nd Fastboot using the official diagnostic command:
-               fastboot oem log
+            2. From stock Fastboot, run:
+               fastboot boot lk2nd-msm8916-z00e-debug.img
+            3. Wait for the custom LK2nd diagnostic screen. It is built with
+               the Z00E TM OTM1284A panel mapping, debug-on-screen, and forced Fastboot.
+            4. Confirm LK2nd Fastboot using: fastboot oem log
             5. Retrieve its log with: fastboot get_staged lk2nd-log.txt
             6. Only then run START-ALPINE.bat from this folder.
-            6. START-ALPINE.bat refuses to boot if LK2nd is not detected.
+            7. START-ALPINE.bat refuses to boot unless LK2nd diagnostics work.
 
           IMPORTANT
             This is an experimental diagnostic console image, not a complete phone OS.
@@ -412,9 +477,10 @@ jobs:
       - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-Alpine-RAM-boot-r22
+          name: ZE500KL-Alpine-RAM-boot-r23
           path: |
             out/boot-alpine.img
+            out/lk2nd-msm8916-z00e-debug.img
             out/START-ALPINE.bat
             out/README-FIRST-BOOT.txt
             out/alpine-initramfs.cpio.gz
