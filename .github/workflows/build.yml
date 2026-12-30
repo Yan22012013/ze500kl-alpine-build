@@ -201,8 +201,18 @@ jobs:
           echo "[INFO] Kernel command line:"
           cat /proc/cmdline
           echo
-          echo "[INFO] pstore contents at boot:"
+          mkdir -p /sys/fs/pstore
+          mount -t pstore pstore /sys/fs/pstore 2>/dev/null || echo "[WARN] pstore mount unavailable"
+          echo "[INFO] pstore crash records:"
           ls -la /sys/fs/pstore 2>/dev/null || true
+          for record in /sys/fs/pstore/*; do
+            [ -f "$record" ] || continue
+            echo "===== $record ====="
+            cat "$record"
+          done
+          echo
+          echo "[INFO] framebuffer devices:"
+          ls -l /dev/fb* /sys/class/graphics 2>/dev/null || true
           echo
           echo "[OK] Starting interactive Alpine shell"
           export PS1='zenfone-alpine:~# '
@@ -243,7 +253,7 @@ jobs:
             https://github.com/LineageOS/android_system_tools_mkbootimg.git \
             "$RUNNER_TEMP/mkbootimg"
 
-          CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk loglevel=8 ignore_loglevel printk.time=1 initcall_debug rdinit=/init lk2nd.pass-simplefb=xrgb8888,autorefresh,relocate fbcon=nodefer consoleblank=0 logo.nologo panic=0 panic_on_oops=1 printk.always_kmsg_dump=1 console=tty0"
+          CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk loglevel=8 ignore_loglevel printk.time=1 initcall_debug rdinit=/init lk2nd.pass-simplefb=autorefresh,relocate fbcon=nodefer consoleblank=0 logo.nologo panic=10 panic_on_oops=1 printk.always_kmsg_dump=1 console=tty0"
 
           python3 "$RUNNER_TEMP/mkbootimg/mkbootimg.py" \
             --kernel "$GITHUB_WORKSPACE/kernel/arch/arm64/boot/Image.gz-dtb" \
@@ -262,10 +272,11 @@ jobs:
           test "$BOOT_SIZE" -lt 33554432
           ls -lh "$GITHUB_WORKSPACE/out/boot-alpine.img"
 
-          # Validate the actual Android boot header and physical memory layout.
-          # Image.gz expands to ~20 MiB on this build, so the factory ramdisk
-          # offset (+16 MiB) overlaps the decompressed kernel. Fail the build
-          # unless the ramdisk is safely placed after the full decompressed Image.
+          # Validate the Android boot header, compressed kernel, appended DTB,
+          # and initramfs. LK2nd's MSM8916 fastboot path uses its platform-fixed
+          # load addresses; the ramdisk header address here is set to +32 MiB
+          # to match that path. This build-time check is not a substitute for
+          # testing the hand-off on the actual handset.
           python3 - "$GITHUB_WORKSPACE/out/boot-alpine.img" <<'PY'
           import gzip
           import struct
@@ -325,43 +336,34 @@ jobs:
           @echo off
           setlocal
           cd /d "%~dp0"
-          echo This starts Alpine temporarily from RAM. It does NOT flash or erase Android.
-          echo No microSD card is needed. No Android partition is modified.
-          echo Connect the phone to Windows while Android is running and enable USB debugging.
+          echo This only boots Alpine temporarily from RAM.
+          echo It does NOT flash, erase, or write Android partitions.
           echo.
-          adb get-state >nul 2>&1
-          if errorlevel 1 (
-            echo ADB cannot see the phone. Check the USB cable and USB debugging authorization.
-            pause
-            exit /b 1
-          )
-          adb reboot bootloader
-          if errorlevel 1 (
-            echo Could not reboot to bootloader.
-            pause
-            exit /b 1
-          )
-          set /a TRY=0
-          :waitfastboot
-          fastboot devices | findstr /r "." >nul
-          if not errorlevel 1 goto boot
-          set /a TRY+=1
-          if %TRY% GEQ 30 goto nofastboot
-          timeout /t 1 /nobreak >nul
-          goto waitfastboot
-          :boot
+          echo Checking for LK2nd Fastboot...
+          fastboot devices
+          if errorlevel 1 goto nofastboot
+          fastboot oem log > "%TEMP%\ze500kl-lk2nd-check.txt" 2>&1
+          if errorlevel 1 goto notlk2nd
+          echo LK2nd command recognized. Starting Alpine...
           fastboot boot boot-alpine.img
           if errorlevel 1 (
-            echo Temporary boot failed. Android has not been flashed.
+            echo Temporary boot request failed. No partition was flashed.
             pause
             exit /b 1
           )
-          echo fastboot boot sent successfully. Check the phone screen/console.
-          echo To return to Android, hold Power to restart the phone.
+          echo Boot request sent. Watch the phone screen.
           pause
           exit /b 0
+          :notlk2nd
+          echo ERROR: This is not confirmed as LK2nd Fastboot.
+          echo First boot lk2nd-msm8916.img temporarily with:
+          echo fastboot boot C:\path\to\lk2nd-msm8916.img
+          echo Wait for the LK2nd screen, then run this file again.
+          echo Do not send the Alpine image from stock Fastboot.
+          pause
+          exit /b 2
           :nofastboot
-          echo Fastboot device was not detected. Reconnect USB and retry.
+          echo No Fastboot device detected. Check cable and device state.
           pause
           exit /b 1
           EOF
@@ -379,24 +381,27 @@ jobs:
             The script does not mount or write Android partitions.
             Any files or package changes made in Alpine disappear after reboot.
 
-          TEMPORARY BOOT
-            1. Connect the phone to Windows while Android is running.
-            2. Make sure USB debugging is enabled and authorized.
-            3. Run START-ALPINE.bat.
-            4. The helper uses "fastboot boot"; it does not flash the boot partition.
-            5. To return to Android, hold Power to restart the phone.
+          TEMPORARY BOOT — LK2nd IS REQUIRED
+            1. Start from Android and run: adb reboot bootloader
+            2. From stock Fastboot, run: fastboot boot lk2nd-msm8916.img
+            3. Wait until the LK2nd 23.1 screen appears.
+            4. Confirm LK2nd Fastboot by running: fastboot oem log
+            5. Only then run START-ALPINE.bat from this folder.
+            6. START-ALPINE.bat refuses to boot if LK2nd is not detected.
 
           IMPORTANT
-            This is an experimental first console boot, not a complete phone OS.
-            A successful GitHub build does not prove that the phone will boot it.
-            Screen/serial-console compatibility still needs a real-device test.
-            Do not use fastboot flash or erase commands.
+            This is an experimental diagnostic console image, not a complete phone OS.
+            The framebuffer format is left at LK2nd's native setting; this avoids
+            forcing xrgb8888 on a panel whose original stride was reported as 2160.
+            Kernel panic is configured to remain visible for 10 seconds before reboot.
+            A successful build does not prove that the device will boot it.
+            Do not use fastboot flash, erase, QFIL, or disk-format operations.
           EOF
 
       - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-Alpine-RAM-boot-r19
+          name: ZE500KL-Alpine-RAM-boot-r20
           path: |
             out/boot-alpine.img
             out/START-ALPINE.bat
