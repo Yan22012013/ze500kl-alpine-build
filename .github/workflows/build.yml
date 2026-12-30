@@ -159,7 +159,7 @@ jobs:
           test -x "$ROOTFS/bin/busybox"
           test -x "$ROOTFS/bin/ash"
           test -x "$ROOTFS/init"
-          du -sh "$ROOTFS"
+          sudo du -sh "$ROOTFS"
 
       - name: Pack Alpine root filesystem into RAM initramfs
         shell: bash
