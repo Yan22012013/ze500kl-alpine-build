@@ -342,12 +342,12 @@ jobs:
           echo Checking for LK2nd Fastboot...
           fastboot devices
           if errorlevel 1 goto nofastboot
-          fastboot getvar product > "%TEMP%\ze500kl-lk2nd-product.txt" 2>&1
-          findstr /i /c:"product: msm8916" "%TEMP%\ze500kl-lk2nd-product.txt" >nul
+          fastboot oem log > "%TEMP%\ze500kl-lk2nd-check.txt" 2>&1
           if errorlevel 1 goto notlk2nd
-          fastboot getvar hw-revision > "%TEMP%\ze500kl-lk2nd-revision.txt" 2>&1
-          if errorlevel 1 goto notlk2nd
-          echo LK2nd Fastboot verified by product and hardware revision. Starting Alpine...
+          fastboot get_staged "%~dp0lk2nd-log.txt"
+          if errorlevel 1 goto logfailed
+          echo LK2nd Fastboot verified. Diagnostic log saved as lk2nd-log.txt.
+          echo Starting Alpine now...
           fastboot boot boot-alpine.img
           if errorlevel 1 (
             echo Temporary boot request failed. No partition was flashed.
@@ -366,6 +366,11 @@ jobs:
           echo Do not send the Alpine image from stock Fastboot.
           pause
           exit /b 2
+          :logfailed
+          echo LK2nd answered, but its diagnostic log could not be collected.
+          echo Alpine boot is aborted for safety.
+          pause
+          exit /b 3
           :nofastboot
           echo No Fastboot device detected. Check cable and device state.
           pause
@@ -389,9 +394,10 @@ jobs:
             1. Start from Android and run: adb reboot bootloader
             2. From stock Fastboot, run: fastboot boot lk2nd-msm8916.img
             3. Wait until the LK2nd 23.1 screen appears.
-            4. Confirm LK2nd Fastboot: fastboot getvar product should report msm8916
-               and fastboot getvar hw-revision should return a value.
-            5. Only then run START-ALPINE.bat from this folder.
+            4. Confirm LK2nd Fastboot using the official diagnostic command:
+               fastboot oem log
+            5. Retrieve its log with: fastboot get_staged lk2nd-log.txt
+            6. Only then run START-ALPINE.bat from this folder.
             6. START-ALPINE.bat refuses to boot if LK2nd is not detected.
 
           IMPORTANT
@@ -406,7 +412,7 @@ jobs:
       - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-Alpine-RAM-boot-r21
+          name: ZE500KL-Alpine-RAM-boot-r22
           path: |
             out/boot-alpine.img
             out/START-ALPINE.bat
