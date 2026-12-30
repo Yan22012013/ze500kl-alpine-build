@@ -94,17 +94,32 @@ jobs:
             -e '/^HOSTCFLAGS_dtc-parser.tab.o :=/ s/$/ -fcommon/' \
             kernel/scripts/dtc/Makefile
 
-      - name: Build compressed kernel with ZE500KL device trees
+      - name: Build kernel and the exact ZE500KL PR device tree
         shell: bash
         run: |
           set -euo pipefail
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- \
-            -j"$(nproc)" Image.gz-dtb
 
-          test -s kernel/arch/arm64/boot/Image.gz-dtb
-          test "$(find kernel/arch/arm64/boot/dts -maxdepth 1 \
-            -type f -name 'ze500kl-*.dtb' -size +0c | wc -l)" -gt 0
-          ls -lh kernel/arch/arm64/boot/Image.gz-dtb
+          # Build the compressed kernel and all DTBs, then append ONLY the PR
+          # board tree. The phone's LK2nd report identifies the handset as
+          # ZE500KL and its panel as TM; the PR DTS has board-id 24 and the TM
+          # OTM1284A panel. Appending every ZE500KG/ZE500KL revision DTB in one
+          # blob is ambiguous for this legacy Qualcomm boot chain.
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- \
+            -j"$(nproc)" Image.gz dtbs
+
+          KERNEL_GZ="kernel/arch/arm64/boot/Image.gz"
+          DEVICE_DTB="kernel/arch/arm64/boot/dts/ze500kl-pr_msm8916-mtp.dtb"
+          OUTPUT="kernel/arch/arm64/boot/Image.gz-dtb"
+
+          test -s "$KERNEL_GZ"
+          test -s "$DEVICE_DTB"
+          cat "$KERNEL_GZ" "$DEVICE_DTB" > "$OUTPUT"
+          test -s "$OUTPUT"
+
+          echo "Selected device tree:"
+          ls -lh "$DEVICE_DTB"
+          echo "Final kernel payload (Image.gz + one DTB):"
+          ls -lh "$KERNEL_GZ" "$OUTPUT"
 
       - name: Build Alpine 3.25.1 root filesystem for RAM boot
         shell: bash
