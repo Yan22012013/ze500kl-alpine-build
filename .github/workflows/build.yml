@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ZE500KL Alpine test boot
+    name: Build ZE500KL Alpine RAM test boot
     runs-on: ubuntu-22.04
     timeout-minutes: 90
 
@@ -106,7 +106,7 @@ jobs:
             -type f -name 'ze500kl-*.dtb' -size +0c | wc -l)" -gt 0
           ls -lh kernel/arch/arm64/boot/Image.gz-dtb
 
-      - name: Build Alpine 3.25.1 root filesystem
+      - name: Build Alpine 3.25.1 root filesystem for RAM boot
         shell: bash
         run: |
           set -euo pipefail
@@ -121,7 +121,8 @@ jobs:
 
           tar -xzf "$RUNNER_TEMP/alpine-minirootfs.tar.gz" -C "$ROOTFS"
 
-          mkdir -p "$ROOTFS/etc/apk" "$ROOTFS/root"
+          mkdir -p "$ROOTFS/etc/apk" "$ROOTFS/root" "$ROOTFS/dev" \
+            "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/run" "$ROOTFS/tmp"
           cat > "$ROOTFS/etc/apk/repositories" <<'EOF'
           https://dl-cdn.alpinelinux.org/alpine/v3.25/main
           https://dl-cdn.alpinelinux.org/alpine/v3.25/community
@@ -129,120 +130,52 @@ jobs:
           echo "zenfone-alpine" > "$ROOTFS/etc/hostname"
           cat > "$ROOTFS/etc/issue" <<'EOF'
           Alpine Linux 3.25.1 — ASUS ZenFone 2 Laser (Z00ED)
-          Temporary SD-card boot. Android partitions are not modified.
+          Temporary RAM boot. Changes disappear after reboot.
           EOF
           cat > "$ROOTFS/root/.profile" <<'EOF'
           export PS1='zenfone-alpine:~# '
-          clear 2>/dev/null || true
           EOF
 
-          # A small PID 1 that opens an interactive Alpine shell on the device console.
-          rm -f "$ROOTFS/sbin/init"
-          cat > "$ROOTFS/sbin/init" <<'EOF'
-          #!/bin/sh
+          # The entire Alpine root filesystem is packed into the initramfs.
+          # No SD card or Android partition is used; runtime is RAM-only.
+          cat > "$ROOTFS/init" <<'EOF'
+          #!/bin/ash
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          export HOME=/root
+          mkdir -p /dev /proc /sys /run /tmp
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
           mount -t proc proc /proc 2>/dev/null || true
           mount -t sysfs sysfs /sys 2>/dev/null || true
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          mount -t tmpfs -o mode=0755 tmpfs /run 2>/dev/null || true
           hostname zenfone-alpine 2>/dev/null || true
           printf '\n\n  Alpine Linux 3.25.1 is running on ASUS Z00ED.\n' >/dev/console
-          printf '  Type apk update to refresh packages.\n\n' >/dev/console
-          export HOME=/root
-          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          printf '  RAM-only session: files are lost after reboot.\n\n' >/dev/console
           export PS1='zenfone-alpine:~# '
           exec /bin/ash -i </dev/console >/dev/console 2>&1
           EOF
-          chmod 0755 "$ROOTFS/sbin/init"
+          chmod 0755 "$ROOTFS/init"
 
-          # Create an ext4 filesystem image inside the SD card's FAT32 filesystem.
           sudo chown -R root:root "$ROOTFS"
-          truncate -s 512M "$OUT/alpine-rootfs.img"
-          sudo mkfs.ext4 -F -L ALPINE \
-            -O ^64bit,^metadata_csum \
-            -E lazy_itable_init=0,lazy_journal_init=0 \
-            -d "$ROOTFS" "$OUT/alpine-rootfs.img"
+          test -x "$ROOTFS/bin/busybox"
+          test -x "$ROOTFS/bin/ash"
+          test -x "$ROOTFS/init"
+          du -sh "$ROOTFS"
 
-          test -s "$OUT/alpine-rootfs.img"
-          ls -lh "$OUT/alpine-rootfs.img"
-
-      - name: Build initramfs to load Alpine from microSD
+      - name: Pack Alpine root filesystem into RAM initramfs
         shell: bash
         run: |
           set -euo pipefail
 
           ROOTFS="$GITHUB_WORKSPACE/rootfs"
-          INITRAMFS="$GITHUB_WORKSPACE/initramfs"
           OUT="$GITHUB_WORKSPACE/out"
-          mkdir -p "$INITRAMFS/bin" "$INITRAMFS/lib" "$INITRAMFS/dev" \
-            "$INITRAMFS/proc" "$INITRAMFS/sys" "$INITRAMFS/mnt/sd" "$INITRAMFS/newroot"
-
-          test -x "$ROOTFS/bin/busybox"
-          qemu-aarch64-static -L "$ROOTFS" "$ROOTFS/bin/busybox" --list | grep -qx switch_root
-
-          cp "$ROOTFS/bin/busybox" "$INITRAMFS/bin/busybox"
-          cp -L "$ROOTFS/lib/ld-musl-aarch64.so.1" \
-            "$INITRAMFS/lib/ld-musl-aarch64.so.1"
-          ln -sfn ld-musl-aarch64.so.1 \
-            "$INITRAMFS/lib/libc.musl-aarch64.so.1"
-
-          for applet in sh mount sleep mkdir switch_root; do
-            ln -sfn busybox "$INITRAMFS/bin/$applet"
-          done
-
-          cat > "$INITRAMFS/init" <<'EOF'
-          #!/bin/sh
-          export PATH=/bin
-          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-          mount -t proc proc /proc 2>/dev/null || true
-          mount -t sysfs sysfs /sys 2>/dev/null || true
-          echo
-          echo "ZE500KL Alpine boot: waiting for microSD..."
-          mkdir -p /mnt/sd /newroot
-
-          n=0
-          while [ ! -b /dev/mmcblk1p1 ] && [ "$n" -lt 30 ]; do
-            sleep 1
-            n=$((n + 1))
-          done
-
-          if [ ! -b /dev/mmcblk1p1 ]; then
-            echo "ERROR: microSD partition /dev/mmcblk1p1 not found."
-            echo "Insert a microSD containing alpine-rootfs.img and reboot."
-            exec /bin/sh -i
-          fi
-
-          if ! mount -t vfat -o rw /dev/mmcblk1p1 /mnt/sd 2>/dev/null; then
-            echo "ERROR: microSD must be formatted as FAT32."
-            exec /bin/sh -i
-          fi
-
-          if [ ! -f /mnt/sd/alpine-rootfs.img ]; then
-            echo "ERROR: alpine-rootfs.img is missing from the microSD root."
-            exec /bin/sh -i
-          fi
-
-          if ! mount -o loop,rw /mnt/sd/alpine-rootfs.img /newroot; then
-            echo "ERROR: unable to mount the Alpine ext4 image."
-            exec /bin/sh -i
-          fi
-
-          # Keep the FAT32 card mounted in the new root: it contains the loop-mounted image.
-          mkdir -p /newroot/mnt/sd /newroot/dev /newroot/proc /newroot/sys
-          mount --move /mnt/sd /newroot/mnt/sd 2>/dev/null || mount -o bind /mnt/sd /newroot/mnt/sd
-          mount --move /dev /newroot/dev 2>/dev/null || mount -o bind /dev /newroot/dev
-          mount --move /proc /newroot/proc 2>/dev/null || mount -o bind /proc /newroot/proc
-          mount --move /sys /newroot/sys 2>/dev/null || mount -o bind /sys /newroot/sys
-
-          echo "Starting Alpine Linux..."
-          exec /bin/busybox switch_root /newroot /sbin/init
-          EOF
-          chmod 0755 "$INITRAMFS/init"
-
-          sudo chown -R root:root "$INITRAMFS"
+          test -x "$ROOTFS/init"
           (
-            cd "$INITRAMFS"
-            sudo find . -print0 | sudo cpio --null -o -H newc | gzip -9 > "$OUT/alpine-initramfs.cpio.gz"
+            cd "$ROOTFS"
+            sudo find . -xdev -print0 | sudo cpio --null -o -H newc | gzip -9 > "$OUT/alpine-initramfs.cpio.gz"
           )
           test -s "$OUT/alpine-initramfs.cpio.gz"
+          INITRD_SIZE="$(stat -c %s "$OUT/alpine-initramfs.cpio.gz")"
+          test "$INITRD_SIZE" -lt 25165824
           ls -lh "$OUT/alpine-initramfs.cpio.gz"
 
       - name: Package temporary Android boot image
@@ -281,17 +214,22 @@ jobs:
           @echo off
           setlocal
           cd /d "%~dp0"
-          echo This boots Alpine temporarily from RAM. It does NOT flash or erase Android.
-          echo First: copy alpine-rootfs.img to the root of a FAT32 microSD card.
-          echo Insert that card into the phone, connect USB, and make sure ADB is enabled.
+          echo This starts Alpine temporarily from RAM. It does NOT flash or erase Android.
+          echo No microSD card is needed. No Android partition is modified.
+          echo Connect the phone to Windows while Android is running and enable USB debugging.
           echo.
-          adb devices
+          adb get-state >nul 2>&1
           if errorlevel 1 (
-            echo ADB was not found. Install Android platform-tools and add them to PATH.
+            echo ADB cannot see the phone. Check the USB cable and USB debugging authorization.
             pause
             exit /b 1
           )
           adb reboot bootloader
+          if errorlevel 1 (
+            echo Could not reboot to bootloader.
+            pause
+            exit /b 1
+          )
           set /a TRY=0
           :waitfastboot
           fastboot devices | findstr /r "." >nul
@@ -307,7 +245,8 @@ jobs:
             pause
             exit /b 1
           )
-          echo If the image boots, the phone should show the Alpine console.
+          echo fastboot boot sent successfully. Check the phone screen/console.
+          echo To return to Android, hold Power to restart the phone.
           pause
           exit /b 0
           :nofastboot
@@ -317,38 +256,38 @@ jobs:
           EOF
 
           cat > "$GITHUB_WORKSPACE/out/README-FIRST-BOOT.txt" <<'EOF'
-          ASUS Z00ED / ZE500KL — Alpine Linux temporary boot
+          ASUS Z00ED / ZE500KL — Alpine Linux RAM boot
 
           CONTENTS
-            boot-alpine.img      Temporary boot image for fastboot boot
-            alpine-rootfs.img   Alpine Linux 3.25.1 root filesystem (512 MiB)
-            START-ALPINE.bat    Windows helper (requires adb/fastboot in PATH)
+            boot-alpine.img          Temporary boot image for fastboot boot
+            alpine-initramfs.cpio.gz Alpine Linux 3.25.1 root filesystem, embedded
+            START-ALPINE.bat         Windows helper (requires adb/fastboot in PATH)
 
-          MICROSD PREPARATION
-            1. Use a microSD card with a FAT32 partition.
-            2. Copy alpine-rootfs.img to the top-level/root folder of the card.
-            3. Safely eject the card and insert it into the phone.
+          NO MICROSD / NO INTERNAL STORAGE
+            Alpine's root filesystem is embedded in the initramfs and runs from RAM.
+            The script does not mount or write Android partitions.
+            Any files or package changes made in Alpine disappear after reboot.
 
           TEMPORARY BOOT
             1. Connect the phone to Windows while Android is running.
-            2. Run START-ALPINE.bat.
-            3. The helper uses "fastboot boot"; it does not flash the boot partition.
-            4. To return to Android, hold Power to restart the phone.
+            2. Make sure USB debugging is enabled and authorized.
+            3. Run START-ALPINE.bat.
+            4. The helper uses "fastboot boot"; it does not flash the boot partition.
+            5. To return to Android, hold Power to restart the phone.
 
           IMPORTANT
             This is an experimental first console boot, not a complete phone OS.
-            The Alpine root filesystem is on the microSD; Android internal partitions
-            are not changed. Display console and SD detection still need a real-device
-            boot test. Do not use fastboot flash or erase commands.
+            A successful GitHub build does not prove that the phone will boot it.
+            Screen/serial-console compatibility still needs a real-device test.
+            Do not use fastboot flash or erase commands.
           EOF
 
       - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-Alpine-temporary-boot
+          name: ZE500KL-Alpine-RAM-boot
           path: |
             out/boot-alpine.img
-            out/alpine-rootfs.img
             out/START-ALPINE.bat
             out/README-FIRST-BOOT.txt
             out/alpine-initramfs.cpio.gz
