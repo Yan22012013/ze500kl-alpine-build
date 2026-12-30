@@ -342,9 +342,12 @@ jobs:
           echo Checking for LK2nd Fastboot...
           fastboot devices
           if errorlevel 1 goto nofastboot
-          fastboot oem log > "%TEMP%\ze500kl-lk2nd-check.txt" 2>&1
+          fastboot getvar product > "%TEMP%\ze500kl-lk2nd-product.txt" 2>&1
+          findstr /i /c:"product: msm8916" "%TEMP%\ze500kl-lk2nd-product.txt" >nul
           if errorlevel 1 goto notlk2nd
-          echo LK2nd command recognized. Starting Alpine...
+          fastboot getvar hw-revision > "%TEMP%\ze500kl-lk2nd-revision.txt" 2>&1
+          if errorlevel 1 goto notlk2nd
+          echo LK2nd Fastboot verified by product and hardware revision. Starting Alpine...
           fastboot boot boot-alpine.img
           if errorlevel 1 (
             echo Temporary boot request failed. No partition was flashed.
@@ -356,9 +359,10 @@ jobs:
           exit /b 0
           :notlk2nd
           echo ERROR: This is not confirmed as LK2nd Fastboot.
+          echo Expected product: msm8916 and a readable hw-revision.
           echo First boot lk2nd-msm8916.img temporarily with:
           echo fastboot boot C:\path\to\lk2nd-msm8916.img
-          echo Wait for the LK2nd screen, then run this file again.
+          echo Then check fastboot getvar product and hw-revision.
           echo Do not send the Alpine image from stock Fastboot.
           pause
           exit /b 2
@@ -385,7 +389,8 @@ jobs:
             1. Start from Android and run: adb reboot bootloader
             2. From stock Fastboot, run: fastboot boot lk2nd-msm8916.img
             3. Wait until the LK2nd 23.1 screen appears.
-            4. Confirm LK2nd Fastboot by running: fastboot oem log
+            4. Confirm LK2nd Fastboot: fastboot getvar product should report msm8916
+               and fastboot getvar hw-revision should return a value.
             5. Only then run START-ALPINE.bat from this folder.
             6. START-ALPINE.bat refuses to boot if LK2nd is not detected.
 
@@ -401,7 +406,7 @@ jobs:
       - name: Upload Alpine temporary boot package
         uses: actions/upload-artifact@v4
         with:
-          name: ZE500KL-Alpine-RAM-boot-r20
+          name: ZE500KL-Alpine-RAM-boot-r21
           path: |
             out/boot-alpine.img
             out/START-ALPINE.bat
