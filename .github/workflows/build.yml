@@ -72,11 +72,13 @@ jobs:
             --enable EFI_PARTITION \
             --enable VT \
             --enable VT_CONSOLE \
-            --enable FRAMEBUFFER_CONSOLE
+            --enable FRAMEBUFFER_CONSOLE \
+            --enable SERIAL_MSM_HSL \
+            --enable SERIAL_MSM_HSL_CONSOLE
 
           make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- olddefconfig
 
-          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD BLK_DEV_LOOP VFAT_FS MMC MMC_SDHCI_MSM VT VT_CONSOLE FRAMEBUFFER_CONSOLE; do
+          for option in DEVTMPFS DEVTMPFS_MOUNT PROC_FS SYSFS TMPFS EXT4_FS BLK_DEV_INITRD BLK_DEV_LOOP VFAT_FS MMC MMC_SDHCI_MSM VT VT_CONSOLE FRAMEBUFFER_CONSOLE SERIAL_MSM_HSL SERIAL_MSM_HSL_CONSOLE; do
             grep -qx "CONFIG_${option}=y" kernel/.config || {
               echo "::error::Required kernel option CONFIG_${option} is not enabled."
               exit 1
@@ -202,7 +204,7 @@ jobs:
             https://github.com/LineageOS/android_system_tools_mkbootimg.git \
             "$RUNNER_TEMP/mkbootimg"
 
-          CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk console=tty0"
+          CMDLINE="console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom msm_rtb.filter=0x237 ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1 earlyprintk loglevel=8 ignore_loglevel initcall_debug rdinit=/init console=tty0"
 
           python3 "$RUNNER_TEMP/mkbootimg/mkbootimg.py" \
             --kernel "$GITHUB_WORKSPACE/kernel/arch/arm64/boot/Image.gz-dtb" \
